@@ -1,0 +1,6 @@
+venv/
+.cursor/
+*.mp4
+__pycache__/
+*.log
+.env
