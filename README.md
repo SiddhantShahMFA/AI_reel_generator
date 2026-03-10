@@ -1,58 +1,148 @@
 # AI Highlight Reel Generator
 
-An AI-powered pipeline to generate football highlight reels from full match videos.
+AI-assisted football highlight generation with player-specific search, manual tagging, and jersey-based export filters.
+
+## What It Does
+
+This project takes a full match video, sends it to Twelve Labs for semantic search, creates timestamped highlight candidates, lets you review or manually tag moments, and exports a vertical reel.
+
+Current v1 capabilities:
+- AI-generated highlight candidates from natural-language queries
+- Player-aware query expansion using player names and jersey numbers
+- Manual touch-friendly highlight tagging by timestamp
+- Manual jersey-number tagging stored in a local sidecar JSON file
+- Reel export from all accepted tags, manual-only tags, selected tags, or selected jerseys
+
+Current v1 limits:
+- Jersey numbers are not automatically detected from video frames
+- Player identity is not tracked frame-by-frame
+- Manual jersey tagging is the reliable source of player association
 
 ## Setup
 
-1.  **Install Dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
 
-2.  **Environment Variables:**
-    Create a `.env` file in the root directory and add your Twelve Labs API key:
-    ```
-    TWELVE_LABS_API_KEY=your_api_key_here
-    ```
+2. Create a `.env` file in the project root:
+   ```env
+   TWELVE_LABS_API_KEY=your_api_key_here
+   ```
 
-3.  **Install FFmpeg:**
-    Ensure FFmpeg is installed on your system and available in the PATH.
+3. Install FFmpeg and make sure it is available in your shell `PATH`.
 
-## Usage
+## CLI Usage
 
-### Command Line Interface (CLI)
-
-Run the pipeline on a video file:
+Basic usage:
 
 ```bash
-python main.py --input path/to/video.mp4 --queries "goal scored" "crowd cheering" --output my_highlight.mp4
+python main.py --input path/to/video.mp4
 ```
 
-Arguments:
-- `--input`, `-i`: Path to the input video file.
-- `--queries`, `-q`: List of search queries (default: "goal scored", "crowd cheering", "exciting play").
-- `--output`, `-o`: Output filename (default: `highlight_reel.mp4`).
-- `--buffer`, `-b`: Buffer time in seconds around each highlight (default: 5).
-- `--player`: Expand AI search prompts with a player name.
-- `--jersey`: Expand AI search prompts with one or more jersey numbers.
-- `--tag-file`: Read/write sidecar JSON highlight tags.
-- `--manual-only`: Build the reel from accepted manual tags only.
+Player-specific search:
+
+```bash
+python main.py \
+  --input path/to/video.mp4 \
+  --queries "goal scored" "key pass" \
+  --player "Mbappe" \
+  --jersey 7 \
+  --output mbappe_highlights.mp4
+```
+
+Export only accepted manual tags for a jersey:
+
+```bash
+python main.py \
+  --input path/to/video.mp4 \
+  --manual-only \
+  --filter-jersey 10 \
+  --tag-file data/tags/match.tags.json \
+  --output jersey10_manual_reel.mp4
+```
+
+### CLI Arguments
+
+- `--input`, `-i`: Input video file path. Required unless both `--video-id` and `--index-id` are supplied.
+- `--queries`, `-q`: Base search queries. Default: `"goal scored" "crowd cheering" "exciting play"`.
+- `--output`, `-o`: Output reel filename. Default: `highlight_reel.mp4`.
+- `--buffer`, `-b`: Seconds added around AI-detected highlight windows. Default: `5`.
+- `--index`: Twelve Labs index name. Default: `highlight-reel-index`.
+- `--video-id`: Reuse an existing Twelve Labs video ID.
+- `--index-id`: Reuse an existing Twelve Labs index ID.
+- `--player`: Expand search prompts with a player name.
+- `--jersey`: Expand search prompts with one or more jersey numbers.
+- `--tag-file`: Path to the sidecar JSON tag file. If omitted, one is generated under `data/tags/`.
+- `--manual-only`: Export using accepted manual tags only.
 - `--filter-jersey`: Export only accepted tags that match one or more jersey numbers.
+- `--search-options`: Search modalities passed to Twelve Labs. Default: `transcription`.
+- `--transcription-options`: Transcription modes passed to Twelve Labs. Default: `semantic lexical`.
+- `--threshold`: Search confidence threshold. Choices: `low`, `medium`, `high`.
+- `--page-limit`: Maximum search results per query. Default: `12`.
 
-### Streamlit Frontend
+## Streamlit Workflow
 
-Run the web interface:
+Run the UI:
 
 ```bash
 streamlit run frontend/app.py
 ```
 
-Upload a video, generate AI highlight candidates, review clips, add manual touch tags, assign jersey numbers, and export filtered reels.
+Workflow in the app:
+1. Upload a match video.
+2. Enter base highlight queries, optional player name, and optional jersey numbers.
+3. Generate AI highlight candidates.
+4. Review saved tags in the sidecar JSON file.
+5. Use `Mark Start` and `Mark End` to create manual highlights.
+6. Assign jersey numbers to AI or manual tags.
+7. Keep or reject tags.
+8. Export a reel from all accepted tags, selected jerseys, or selected tags only.
+
+## Tag Storage
+
+Tags are stored locally in a sidecar JSON file, typically:
+
+```text
+data/tags/<video_name>.tags.json
+```
+
+Each tag stores:
+- `start_sec`
+- `end_sec`
+- `source`
+- `jersey_numbers`
+- `label`
+- `notes`
+- `accepted`
+
+Supported `source` values:
+- `ai`
+- `manual_touch`
+- `manual_jersey`
+
+Manual tag decisions are preserved when AI candidates are refreshed.
 
 ## Project Structure
 
-- `api/`: Twelve Labs API integration.
-- `video_processing/`: FFmpeg/MoviePy video manipulation.
-- `utils/`: Helper functions.
-- `frontend/`: Streamlit application.
-- `data/`: Directory for storing raw, processed, and clip files.
+- `main.py`: CLI entrypoint for search, tag generation, and reel export.
+- `frontend/app.py`: Streamlit review and manual-tagging workflow.
+- `api/`: Twelve Labs integration.
+- `video_processing/`: FFmpeg and MoviePy clip extraction and formatting.
+- `utils/tagging.py`: Tag schema, persistence, filtering, and export selection.
+- `utils/highlight_workflow.py`: Shared workflow logic used by CLI and UI.
+- `data/`: Raw videos, processed media, clips, and generated tag files.
+
+## Validation
+
+Validated locally with:
+
+```bash
+python3 -m py_compile main.py frontend/app.py api/search_events.py utils/helpers.py utils/highlight_workflow.py utils/query_builder.py utils/tagging.py tests/test_tagging.py
+python3 -m unittest discover -s tests -v
+```
+
+## Notes
+
+- The Twelve Labs search step is AI-assisted retrieval, not deterministic player identification.
+- If you want true automatic jersey recognition or persistent player tracking, that needs a separate computer-vision pipeline.
