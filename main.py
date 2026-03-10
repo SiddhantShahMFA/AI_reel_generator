@@ -12,6 +12,7 @@ from utils.highlight_workflow import (
     search_and_update_tags,
 )
 from utils.logging import setup_logger
+from utils.media_processing import AUDIO_STATUS_DROPPED, AUDIO_STATUS_REPAIRED
 from utils.tagging import default_tag_file_for_video, filter_tags, normalize_jersey_numbers
 
 
@@ -112,6 +113,26 @@ def validate_args(args, logger):
         sys.exit(1)
 
 
+def prompt_continue_without_audio(logger, summary):
+    if not sys.stdin.isatty():
+        logger.error("%s Re-run interactively to approve continue-without-audio fallback.", summary)
+        return False
+
+    print(summary)
+    answer = input("Audio repair failed. Continue without audio? [y/N]: ").strip().lower()
+    return answer in {"y", "yes"}
+
+
+def log_media_result(logger, media_result):
+    for warning in media_result.warnings:
+        logger.warning(warning)
+
+    if media_result.audio_status == AUDIO_STATUS_REPAIRED:
+        logger.warning("Audio was repaired so the pipeline could continue.")
+    elif media_result.audio_status == AUDIO_STATUS_DROPPED:
+        logger.warning("The pipeline continued without source audio.")
+
+
 def main():
     args = parse_args()
     logger = setup_logger()
@@ -123,59 +144,94 @@ def main():
     compressed_path = None
 
     try:
+        compression_allow_audio_drop = False
+
         if args.manual_only:
             payload = load_existing_tags(tag_file, video_path=args.input)
             logger.info(f"Loaded existing tags from {tag_file}")
         else:
-            index_id, video_id, compressed_path = prepare_video_ids(
-                input_path=args.input,
-                index_name=args.index,
-                logger=logger,
-                video_id=args.video_id,
-                index_id=args.index_id,
-            )
+            while True:
+                prepare_result = prepare_video_ids(
+                    input_path=args.input,
+                    index_name=args.index,
+                    logger=logger,
+                    video_id=args.video_id,
+                    index_id=args.index_id,
+                    allow_audio_drop=compression_allow_audio_drop,
+                )
+                compression_result = prepare_result["compressed_result"]
 
-            logger.info("Searching for AI highlight candidates...")
-            search_result = search_and_update_tags(
-                tag_file=tag_file,
-                video_path=args.input,
-                index_id=index_id,
-                video_id=video_id,
-                queries=args.queries,
-                buffer_seconds=args.buffer,
-                search_options=args.search_options,
-                transcription_options=args.transcription_options,
-                threshold=args.threshold,
-                page_limit=args.page_limit,
-                player=args.player,
-                jersey_numbers=args.jersey,
-            )
-            payload = search_result["payload"]
+                if compression_result.requires_audio_confirmation:
+                    approved = prompt_continue_without_audio(logger, compression_result.ffmpeg_error_summary)
+                    if not approved:
+                        sys.exit(1)
+                    compression_allow_audio_drop = True
+                    continue
 
-            logger.info(
-                "Saved %s total tags (%s accepted) to %s",
-                len(payload.get("tags", [])),
-                len(filter_tags(payload.get("tags", []), accepted_only=True)),
-                tag_file,
-            )
+                if compression_result.output_path:
+                    compressed_path = compression_result.output_path
+                    log_media_result(logger, compression_result)
+
+                if prepare_result["index_id"] is None or prepare_result["video_id"] is None:
+                    raise RuntimeError(compression_result.ffmpeg_error_summary or "Compression failed.")
+
+                logger.info("Searching for AI highlight candidates...")
+                search_result = search_and_update_tags(
+                    tag_file=tag_file,
+                    video_path=args.input,
+                    index_id=prepare_result["index_id"],
+                    video_id=prepare_result["video_id"],
+                    queries=args.queries,
+                    buffer_seconds=args.buffer,
+                    search_options=args.search_options,
+                    transcription_options=args.transcription_options,
+                    threshold=args.threshold,
+                    page_limit=args.page_limit,
+                    player=args.player,
+                    jersey_numbers=args.jersey,
+                )
+                payload = search_result["payload"]
+                logger.info(
+                    "Saved %s total tags (%s accepted) to %s",
+                    len(payload.get("tags", [])),
+                    len(filter_tags(payload.get("tags", []), accepted_only=True)),
+                    tag_file,
+                )
+                break
 
         if not payload.get("tags"):
             logger.warning("No tags were available to build a highlight reel.")
             sys.exit(0)
 
-        export_result = build_reel_from_tags(
-            input_path=args.input,
-            tags=payload["tags"],
-            output_path=args.output,
-            manual_only=args.manual_only,
-            filter_jersey=filter_jersey,
-        )
+        export_allow_audio_drop = compression_allow_audio_drop
+        while True:
+            export_result = build_reel_from_tags(
+                input_path=args.input,
+                tags=payload["tags"],
+                output_path=args.output,
+                manual_only=args.manual_only,
+                filter_jersey=filter_jersey,
+                allow_audio_drop=export_allow_audio_drop,
+            )
 
-        logger.info(
-            "Done. Generated %s from %s selected tag(s).",
-            export_result["output_path"],
-            len(export_result["selected_tags"]),
-        )
+            media_result = export_result["media_result"]
+            if media_result.requires_audio_confirmation:
+                approved = prompt_continue_without_audio(logger, media_result.ffmpeg_error_summary)
+                if not approved:
+                    sys.exit(1)
+                export_allow_audio_drop = True
+                continue
+
+            if not media_result.succeeded:
+                raise RuntimeError(media_result.ffmpeg_error_summary or "Highlight reel export failed.")
+
+            log_media_result(logger, media_result)
+            logger.info(
+                "Done. Generated %s from %s selected tag(s).",
+                export_result["output_path"],
+                len(export_result["selected_tags"]),
+            )
+            break
     except FileNotFoundError as error:
         logger.error(str(error))
         sys.exit(1)

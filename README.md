@@ -12,6 +12,7 @@ Current v1 capabilities:
 - Manual touch-friendly highlight tagging by timestamp
 - Manual jersey-number tagging stored in a local sidecar JSON file
 - Reel export from all accepted tags, manual-only tags, selected tags, or selected jerseys
+- Repair-first handling for malformed AAC source audio, with explicit silent-fallback approval
 
 Current v1 limits:
 - Jersey numbers are not automatically detected from video frames
@@ -31,6 +32,8 @@ Current v1 limits:
    ```
 
 3. Install FFmpeg and make sure it is available in your shell `PATH`.
+
+Some downloaded MP4 files contain broken AAC tracks. The pipeline now tries to repair those audio streams first and will ask before exporting without audio if repair fails.
 
 ## CLI Usage
 
@@ -97,7 +100,8 @@ Workflow in the app:
 5. Use `Mark Start` and `Mark End` to create manual highlights.
 6. Assign jersey numbers to AI or manual tags.
 7. Keep or reject tags.
-8. Export a reel from all accepted tags, selected jerseys, or selected tags only.
+8. If audio repair fails, choose whether to continue without audio.
+9. Export a reel from all accepted tags, selected jerseys, or selected tags only.
 
 ## Tag Storage
 
@@ -138,7 +142,7 @@ Manual tag decisions are preserved when AI candidates are refreshed.
 Validated locally with:
 
 ```bash
-python3 -m py_compile main.py frontend/app.py api/search_events.py utils/helpers.py utils/highlight_workflow.py utils/query_builder.py utils/tagging.py tests/test_tagging.py
+python3 -m py_compile main.py frontend/app.py api/search_events.py utils/helpers.py utils/highlight_workflow.py utils/media_processing.py utils/query_builder.py utils/tagging.py tests/test_tagging.py tests/test_media_processing.py
 python3 -m unittest discover -s tests -v
 ```
 
@@ -146,3 +150,4 @@ python3 -m unittest discover -s tests -v
 
 - The Twelve Labs search step is AI-assisted retrieval, not deterministic player identification.
 - If you want true automatic jersey recognition or persistent player tracking, that needs a separate computer-vision pipeline.
+- If an input MP4 has corrupt AAC audio, the CLI prompts in interactive terminals and the Streamlit app shows a `Continue Without Audio` choice before silent export.

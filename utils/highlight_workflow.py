@@ -3,6 +3,10 @@ import os
 from api.search_events import search_highlights_multiple
 from api.upload_video import create_index, upload_video, wait_for_task
 from utils.helpers import cleanup_temp_files, ensure_directory
+from utils.media_processing import (
+    AUDIO_STATUS_DROPPED,
+    MediaProcessResult,
+)
 from utils.query_builder import build_search_queries
 from utils.tagging import (
     create_ai_tags_from_highlights,
@@ -26,17 +30,26 @@ def ensure_data_directories():
         ensure_directory(path)
 
 
-def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=None):
-    compressed_path = None
+def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=None, allow_audio_drop=False):
+    compressed_result = MediaProcessResult(output_path=None, audio_status="ok")
 
     if video_id and index_id:
         logger.info("Using existing uploaded video and index IDs.")
-        return index_id, video_id, compressed_path
+        return {
+            "index_id": index_id,
+            "video_id": video_id,
+            "compressed_result": compressed_result,
+        }
 
     compressed_path = os.path.join("data/processed", f"compressed_{os.path.basename(input_path)}")
     logger.info("Compressing video for upload...")
-    if not compress_video(input_path, compressed_path):
-        raise RuntimeError("Compression failed.")
+    compressed_result = compress_video(input_path, compressed_path, allow_audio_drop=allow_audio_drop)
+    if compressed_result.requires_audio_confirmation or not compressed_result.succeeded:
+        return {
+            "index_id": None,
+            "video_id": None,
+            "compressed_result": compressed_result,
+        }
 
     logger.info("Creating Twelve Labs index...")
     index_id = create_index(index_name)
@@ -44,7 +57,7 @@ def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=No
         raise RuntimeError("Failed to create or reuse index.")
 
     logger.info("Uploading video for indexing...")
-    task_id = upload_video(compressed_path, index_id)
+    task_id = upload_video(compressed_result.output_path, index_id)
     if not task_id:
         raise RuntimeError("Video upload failed.")
 
@@ -53,7 +66,11 @@ def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=No
     if not video_id:
         raise RuntimeError("Video indexing failed.")
 
-    return index_id, video_id, compressed_path
+    return {
+        "index_id": index_id,
+        "video_id": video_id,
+        "compressed_result": compressed_result,
+    }
 
 
 def search_and_update_tags(
@@ -105,6 +122,11 @@ def load_existing_tags(tag_file, video_path=None):
     return payload
 
 
+def _append_warnings(destination, result):
+    if result.warnings:
+        destination.extend(result.warnings)
+
+
 def build_reel_from_tags(
     input_path,
     tags,
@@ -112,6 +134,7 @@ def build_reel_from_tags(
     manual_only=False,
     filter_jersey=None,
     selected_ids=None,
+    allow_audio_drop=False,
 ):
     if not input_path or not os.path.exists(input_path):
         raise FileNotFoundError("Input video file is required to extract highlight clips.")
@@ -131,28 +154,86 @@ def build_reel_from_tags(
 
     ensure_data_directories()
     clip_paths = []
+    clip_results = []
     merged_output = os.path.join("data/processed", "merged_raw.mp4")
+    warnings = []
 
     try:
         for index, (start_sec, end_sec) in enumerate(intervals):
             clip_name = os.path.join("data/clips", f"clip_{index}_{os.path.basename(input_path)}")
-            clip_path = extract_clip(input_path, start_sec, end_sec, clip_name)
-            if clip_path:
-                clip_paths.append(clip_path)
+            clip_result = extract_clip(
+                input_path,
+                start_sec,
+                end_sec,
+                clip_name,
+                allow_audio_drop=allow_audio_drop,
+            )
+            clip_results.append(clip_result)
+
+            if clip_result.requires_audio_confirmation:
+                return {
+                    "output_path": None,
+                    "selected_tags": selected_tags,
+                    "intervals": intervals,
+                    "media_result": clip_result,
+                    "warnings": warnings,
+                }
+
+            if not clip_result.succeeded:
+                raise RuntimeError(clip_result.ffmpeg_error_summary or "Failed to extract clips.")
+
+            clip_paths.append(clip_result.output_path)
+            _append_warnings(warnings, clip_result)
 
         if not clip_paths:
             raise RuntimeError("No clips were extracted from the selected tags.")
 
-        if not merge_clips(clip_paths, merged_output):
-            raise RuntimeError("Failed to merge extracted clips.")
+        merge_result = merge_clips(clip_paths, merged_output, allow_audio_drop=allow_audio_drop)
+        if merge_result.requires_audio_confirmation:
+            return {
+                "output_path": None,
+                "selected_tags": selected_tags,
+                "intervals": intervals,
+                "media_result": merge_result,
+                "warnings": warnings,
+            }
+        if not merge_result.succeeded:
+            raise RuntimeError(merge_result.ffmpeg_error_summary or "Failed to merge extracted clips.")
+        _append_warnings(warnings, merge_result)
 
-        if not resize_to_vertical(merged_output, output_path):
-            raise RuntimeError("Failed to format the merged highlight reel.")
+        format_result = resize_to_vertical(
+            merged_output,
+            output_path,
+            allow_audio_drop=allow_audio_drop,
+        )
+        if format_result.requires_audio_confirmation:
+            return {
+                "output_path": None,
+                "selected_tags": selected_tags,
+                "intervals": intervals,
+                "media_result": format_result,
+                "warnings": warnings,
+            }
+        if not format_result.succeeded:
+            raise RuntimeError(format_result.ffmpeg_error_summary or "Failed to format the merged highlight reel.")
+        _append_warnings(warnings, format_result)
+
+        audio_status = AUDIO_STATUS_DROPPED if any(
+            result.audio_status == AUDIO_STATUS_DROPPED
+            for result in clip_results + [merge_result, format_result]
+        ) else format_result.audio_status
 
         return {
             "output_path": output_path,
             "selected_tags": selected_tags,
             "intervals": intervals,
+            "media_result": MediaProcessResult(
+                output_path=output_path,
+                audio_status=audio_status,
+                warnings=warnings,
+                ffmpeg_error_summary=format_result.ffmpeg_error_summary,
+            ),
+            "warnings": warnings,
         }
     finally:
         cleanup_temp_files(clip_paths)
