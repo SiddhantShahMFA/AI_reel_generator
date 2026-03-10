@@ -33,6 +33,11 @@ Arguments:
 - `--queries`, `-q`: List of search queries (default: "goal scored", "crowd cheering", "exciting play").
 - `--output`, `-o`: Output filename (default: `highlight_reel.mp4`).
 - `--buffer`, `-b`: Buffer time in seconds around each highlight (default: 5).
+- `--player`: Expand AI search prompts with a player name.
+- `--jersey`: Expand AI search prompts with one or more jersey numbers.
+- `--tag-file`: Read/write sidecar JSON highlight tags.
+- `--manual-only`: Build the reel from accepted manual tags only.
+- `--filter-jersey`: Export only accepted tags that match one or more jersey numbers.
 
 ### Streamlit Frontend
 
@@ -42,7 +47,7 @@ Run the web interface:
 streamlit run frontend/app.py
 ```
 
-Upload a video, set your queries, and generate the reel.
+Upload a video, generate AI highlight candidates, review clips, add manual touch tags, assign jersey numbers, and export filtered reels.
 
 ## Project Structure
 

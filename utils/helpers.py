@@ -2,8 +2,15 @@ import os
 import uuid
 from datetime import datetime
 
+import ffmpeg
+
+
 def ensure_directory(path):
+    """
+    Creates a directory if it does not already exist.
+    """
     os.makedirs(path, exist_ok=True)
+
 
 def generate_filename(prefix="clip", extension=".mp4"):
     """
@@ -13,12 +20,14 @@ def generate_filename(prefix="clip", extension=".mp4"):
     unique_id = str(uuid.uuid4())[:8]
     return f"{prefix}_{timestamp}_{unique_id}{extension}"
 
-def ensure_directory(path):
+
+def get_video_duration(input_path):
     """
-    Creates directory if it doesn't exist.
+    Returns the duration of a video file in seconds.
     """
-    if not os.path.exists(path):
-        os.makedirs(path)
+    metadata = ffmpeg.probe(input_path)
+    return float(metadata["format"]["duration"])
+
 
 def cleanup_temp_files(file_paths):
     """
@@ -29,5 +38,5 @@ def cleanup_temp_files(file_paths):
             try:
                 os.remove(path)
                 print(f"Removed temp file: {path}")
-            except Exception as e:
-                print(f"Error removing {path}: {e}")
+            except Exception as error:
+                print(f"Error removing {path}: {error}")
