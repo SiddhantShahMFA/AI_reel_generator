@@ -16,6 +16,16 @@ def _timestamp_now():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _default_tag_payload(video_path=None):
+    timestamp = _timestamp_now()
+    return {
+        "video_path": video_path,
+        "created_at": timestamp,
+        "updated_at": timestamp,
+        "tags": [],
+    }
+
+
 def normalize_jersey_numbers(values):
     if values is None:
         return []
@@ -100,16 +110,15 @@ def create_tag(
 
 def load_tag_payload(tag_file, video_path=None):
     if not os.path.exists(tag_file):
-        timestamp = _timestamp_now()
-        return {
-            "video_path": video_path,
-            "created_at": timestamp,
-            "updated_at": timestamp,
-            "tags": [],
-        }
+        return _default_tag_payload(video_path=video_path)
 
     with open(tag_file, "r", encoding="utf-8") as handle:
-        payload = json.load(handle)
+        raw_payload = handle.read()
+
+    if not raw_payload.strip():
+        return _default_tag_payload(video_path=video_path)
+
+    payload = json.loads(raw_payload)
 
     payload.setdefault("video_path", video_path)
     payload.setdefault("created_at", _timestamp_now())

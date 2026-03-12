@@ -111,6 +111,8 @@ Tags are stored locally in a sidecar JSON file, typically:
 data/tags/<video_name>.tags.json
 ```
 
+If the sidecar file exists but is blank, the loader now treats it as an empty tag set so the app can recover without crashing.
+
 Each tag stores:
 - `start_sec`
 - `end_sec`

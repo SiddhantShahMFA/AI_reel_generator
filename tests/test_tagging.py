@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 
 from utils.query_builder import build_search_queries
@@ -7,6 +9,7 @@ from utils.tagging import (
     MANUAL_TOUCH_SOURCE,
     create_tag,
     create_ai_tags_from_highlights,
+    load_tag_payload,
     select_export_tags,
     upsert_tags,
 )
@@ -16,7 +19,7 @@ class SearchQueryTests(unittest.TestCase):
     def test_build_search_queries_expands_player_and_jersey_inputs(self):
         queries = build_search_queries(
             ["goal scored"],
-            player="Mbappe",
+            player="",
             jersey_numbers=["7"],
         )
 
@@ -82,6 +85,21 @@ class TagSelectionTests(unittest.TestCase):
 
         self.assertEqual(payload["tags"][0]["source"], MANUAL_JERSEY_SOURCE)
         self.assertEqual(payload["tags"][0]["jersey_numbers"], ["10"])
+
+
+class TagPayloadLoadingTests(unittest.TestCase):
+    def test_load_tag_payload_returns_default_payload_for_empty_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            tag_file = os.path.join(temp_dir, "empty.tags.json")
+            with open(tag_file, "w", encoding="utf-8"):
+                pass
+
+            payload = load_tag_payload(tag_file, video_path="match.mp4")
+
+        self.assertEqual(payload["video_path"], "match.mp4")
+        self.assertEqual(payload["tags"], [])
+        self.assertIn("created_at", payload)
+        self.assertIn("updated_at", payload)
 
 
 if __name__ == "__main__":

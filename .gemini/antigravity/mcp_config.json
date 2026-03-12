@@ -1,0 +1,18 @@
+{
+    "mcpServers": {
+        "snyk": {
+            "args": [
+                "mcp",
+                "-t",
+                "stdio"
+            ],
+            "command": "/Users/siddhantshah/Library/Application Support/snyk/vscode-cli/snyk-macos-arm64",
+            "env": {
+                "IDE_CONFIG_PATH": "Cursor",
+                "SNYK_API": "https://api.snyk.io",
+                "SNYK_CFG_ORG": "3fada076-31d1-4466-b42c-47184b691c28",
+                "TRUSTED_FOLDERS": "/Users/siddhantshah/Desktop/AI/Sportsfirst;/Users/siddhantshah/Desktop/AI/finance-copilot;/Users/siddhantshah/Desktop/AI/finance-copilot;/Users/siddhantshah/Desktop/AI/AI_reel_generator;/Users/siddhantshah/Desktop/AI/Marketplace"
+            }
+        }
+    }
+}
