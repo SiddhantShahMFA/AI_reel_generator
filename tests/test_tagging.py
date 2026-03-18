@@ -1,6 +1,6 @@
 import unittest
 
-from utils.query_builder import build_search_queries
+from utils.query_builder import build_entity_search_queries, build_search_queries
 from utils.tagging import (
     AI_SOURCE,
     MANUAL_JERSEY_SOURCE,
@@ -24,6 +24,14 @@ class SearchQueryTests(unittest.TestCase):
         self.assertIn("Mbappe goal scored", queries)
         self.assertIn("player wearing jersey 7 goal scored", queries)
         self.assertIn("jersey 7 highlight", queries)
+
+    def test_build_entity_search_queries_formats_entity_prompts(self):
+        queries = build_entity_search_queries("entity_123", ["scores a goal", "scores a goal", "makes an assist"])
+
+        self.assertEqual(
+            queries,
+            ["<@entity_123> scores a goal", "<@entity_123> makes an assist"],
+        )
 
 
 class TagSelectionTests(unittest.TestCase):
@@ -82,6 +90,26 @@ class TagSelectionTests(unittest.TestCase):
 
         self.assertEqual(payload["tags"][0]["source"], MANUAL_JERSEY_SOURCE)
         self.assertEqual(payload["tags"][0]["jersey_numbers"], ["10"])
+
+    def test_ai_tags_preserve_entity_metadata(self):
+        highlights = [
+            {
+                "start": 12,
+                "end": 18,
+                "query": "Mbappe scores a goal",
+                "score": 0.8,
+                "video_id": "video_123",
+                "search_origin": "entity",
+                "entity_id": "entity_123",
+                "entity_name": "Mbappe",
+            }
+        ]
+
+        tags = create_ai_tags_from_highlights(highlights, buffer_seconds=2)
+
+        self.assertEqual(tags[0]["search_origin"], "entity")
+        self.assertEqual(tags[0]["entity_id"], "entity_123")
+        self.assertEqual(tags[0]["entity_name"], "Mbappe")
 
 
 if __name__ == "__main__":

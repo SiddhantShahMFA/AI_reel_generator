@@ -1,91 +1,95 @@
-import requests
+import json
 import time
-import os
+
+import requests
+
 from .config import BASE_URL, HEADERS
+
+INDEX_POLL_INTERVAL_SECONDS = 5
+
+
+def _extract_identifier(payload):
+    return payload.get("_id") or payload.get("id")
+
+
+def _model_options():
+    return ["visual", "audio", "transcription"]
+
+
+def list_indexes(page_limit=50):
+    url = f"{BASE_URL}/indexes"
+    response = requests.get(
+        url,
+        headers=HEADERS,
+        params={"page": 1, "page_limit": page_limit},
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"Error listing indexes: {response.text}")
+    return response.json().get("data", [])
+
 
 def create_index(index_name="highlight-reel-index"):
     """
-    Creates a new index if it doesn't exist.
+    Create a Marengo 3.0 index or reuse an existing index with the same name.
     """
     url = f"{BASE_URL}/indexes"
-    data = {
+    payload = {
         "index_name": index_name,
         "models": [
             {
                 "model_name": "marengo3.0",
-                "model_options": ["visual", "audio"]
+                "model_options": _model_options(),
             }
-        ]
+        ],
     }
-    
-    # Check if index already exists (this is a simplified check, usually we'd list indexes)
-    # For now, let's just try to create it.
-    response = requests.post(url, headers=HEADERS, json=data)
-    
+    response = requests.post(url, headers=HEADERS, json=payload)
+
     if response.status_code == 201:
-        return response.json()["_id"]
-    elif response.status_code == 400 or response.status_code == 409: # Handle 409 conflict
-         # Fallback: List indexes and find by name
-        list_url = f"{BASE_URL}/indexes?page=1&page_limit=10"
-        list_response = requests.get(list_url, headers=HEADERS)
-        if list_response.status_code == 200:
-            for index in list_response.json()["data"]:
-                if index.get("index_name") == index_name or index.get("name") == index_name:
-                    print(f"Index '{index_name}' already exists. Using existing ID: {index['_id']}")
-                    return index["_id"]
-        print(f"Error creating index: {response.text}")
-        return None
-    else:
-        print(f"Error creating index: {response.text}")
-        return None
+        return _extract_identifier(response.json())
 
-def upload_video(file_path, index_id):
-    """
-    Uploads a video to the specified index.
-    """
-    url = f"{BASE_URL}/tasks"
-    file_name = os.path.basename(file_path)
-    
-    with open(file_path, 'rb') as f:
-        file_data = f.read()
+    if response.status_code not in {400, 409}:
+        raise RuntimeError(f"Error creating index: {response.text}")
 
-    files = {
-        'video_file': (file_name, file_data, 'application/octet-stream')
-    }
-    
-    data = {
-        'index_id': index_id,
-        'language': 'en'
-    }
+    for index in list_indexes():
+        if index.get("index_name") == index_name or index.get("name") == index_name:
+            return _extract_identifier(index)
 
-    response = requests.post(url, headers=HEADERS, data=data, files=files)
-    
-    if response.status_code == 201:
-        return response.json()["_id"]
-    else:
-        print(f"Error uploading video: {response.text}")
-        return None
+    raise RuntimeError(f"Unable to create or reuse index '{index_name}': {response.text}")
 
-def wait_for_task(task_id):
+
+def create_indexed_asset(index_id, asset_id):
     """
-    Polls the task status until it is ready.
+    Start indexing an uploaded asset.
     """
-    url = f"{BASE_URL}/tasks/{task_id}"
-    
+    url = f"{BASE_URL}/indexes/{index_id}/indexed-assets"
+    payload = {"asset_id": asset_id}
+    response = requests.post(url, headers=HEADERS, json=payload)
+    if response.status_code != 201:
+        raise RuntimeError(f"Error indexing asset: {response.text}")
+    return _extract_identifier(response.json())
+
+
+def retrieve_indexed_asset(index_id, indexed_asset_id):
+    url = f"{BASE_URL}/indexes/{index_id}/indexed-assets/{indexed_asset_id}"
+    response = requests.get(url, headers=HEADERS)
+    if response.status_code != 200:
+        raise RuntimeError(f"Error retrieving indexed asset: {response.text}")
+    return response.json()
+
+
+def wait_for_indexed_asset(index_id, indexed_asset_id, poll_interval=INDEX_POLL_INTERVAL_SECONDS):
+    """
+    Poll the indexed asset until it becomes searchable.
+    """
     while True:
-        response = requests.get(url, headers=HEADERS)
-        if response.status_code == 200:
-            task_status = response.json()
-            status = task_status.get("status")
-            print(f"Task status: {status}")
-            
-            if status == "ready":
-                return task_status.get("video_id")
-            elif status == "failed":
-                print("Task failed.")
-                return None
-            
-            time.sleep(5)
-        else:
-            print(f"Error checking task status: {response.text}")
-            return None
+        indexed_asset = retrieve_indexed_asset(index_id, indexed_asset_id)
+        status = indexed_asset.get("status")
+        print(f"Indexed asset status: {status}")
+
+        if status == "ready":
+            return indexed_asset
+        if status == "failed":
+            error_text = indexed_asset.get("error") or json.dumps(indexed_asset)
+            raise RuntimeError(f"Indexed asset failed: {error_text}")
+
+        time.sleep(poll_interval)

@@ -1,7 +1,8 @@
 import os
 
+from api.assets import create_asset, wait_for_asset_ready
 from api.search_events import search_highlights_multiple
-from api.upload_video import create_index, upload_video, wait_for_task
+from api.upload_video import create_index, create_indexed_asset, wait_for_indexed_asset
 from utils.helpers import cleanup_temp_files, ensure_directory
 from utils.media_processing import (
     AUDIO_STATUS_DROPPED,
@@ -26,7 +27,14 @@ DEFAULT_QUERIES = ["goal scored", "crowd cheering", "exciting play"]
 
 
 def ensure_data_directories():
-    for path in ("data/raw", "data/processed", "data/clips", "data/tags"):
+    for path in (
+        "data/raw",
+        "data/processed",
+        "data/clips",
+        "data/tags",
+        "data/player_entity_sessions",
+        "data/player_entity_faces",
+    ):
         ensure_directory(path)
 
 
@@ -38,6 +46,8 @@ def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=No
         return {
             "index_id": index_id,
             "video_id": video_id,
+            "asset_id": None,
+            "indexed_asset_id": video_id,
             "compressed_result": compressed_result,
         }
 
@@ -53,22 +63,25 @@ def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=No
 
     logger.info("Creating Twelve Labs index...")
     index_id = create_index(index_name)
-    if not index_id:
-        raise RuntimeError("Failed to create or reuse index.")
+    logger.info("Uploading video asset...")
+    asset = create_asset(compressed_result.output_path, metadata={"source": "ai-highlight-reel"})
+    asset_id = asset.get("_id") or asset.get("id")
 
-    logger.info("Uploading video for indexing...")
-    task_id = upload_video(compressed_result.output_path, index_id)
-    if not task_id:
-        raise RuntimeError("Video upload failed.")
+    logger.info("Waiting for uploaded asset to become ready...")
+    wait_for_asset_ready(asset_id)
+
+    logger.info("Indexing uploaded asset...")
+    indexed_asset_id = create_indexed_asset(index_id, asset_id)
 
     logger.info("Waiting for Twelve Labs indexing to complete...")
-    video_id = wait_for_task(task_id)
-    if not video_id:
-        raise RuntimeError("Video indexing failed.")
+    wait_for_indexed_asset(index_id, indexed_asset_id)
+    video_id = indexed_asset_id
 
     return {
         "index_id": index_id,
         "video_id": video_id,
+        "asset_id": asset_id,
+        "indexed_asset_id": indexed_asset_id,
         "compressed_result": compressed_result,
     }
 
@@ -95,6 +108,7 @@ def search_and_update_tags(
         transcription_options=transcription_options,
         threshold=threshold,
         page_limit=page_limit,
+        video_ids=[video_id] if video_id else None,
     )
 
     payload = load_tag_payload(tag_file, video_path=video_path)

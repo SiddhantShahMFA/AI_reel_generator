@@ -3,3 +3,8 @@ moviepy
 python-dotenv
 ffmpeg-python
 streamlit
+numpy
+scikit-learn
+opencv-python-headless
+insightface
+onnxruntime

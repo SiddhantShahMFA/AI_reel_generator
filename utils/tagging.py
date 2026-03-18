@@ -70,6 +70,9 @@ def create_tag(
     query="",
     score=None,
     tag_id=None,
+    search_origin=None,
+    entity_id=None,
+    entity_name=None,
 ):
     if source not in VALID_SOURCES:
         raise ValueError(f"Unsupported tag source: {source}")
@@ -93,6 +96,9 @@ def create_tag(
         "accepted": bool(accepted),
         "query": query.strip(),
         "score": score,
+        "search_origin": str(search_origin).strip() if search_origin else "",
+        "entity_id": str(entity_id).strip() if entity_id else "",
+        "entity_name": str(entity_name).strip() if entity_name else "",
         "created_at": created_at,
         "updated_at": created_at,
     }
@@ -145,6 +151,9 @@ def normalize_tag(tag):
     normalized["accepted"] = bool(normalized.get("accepted", True))
     normalized["query"] = str(normalized.get("query", "")).strip()
     normalized["score"] = normalized.get("score")
+    normalized["search_origin"] = str(normalized.get("search_origin", "")).strip()
+    normalized["entity_id"] = str(normalized.get("entity_id", "")).strip()
+    normalized["entity_name"] = str(normalized.get("entity_name", "")).strip()
     normalized["created_at"] = normalized.get("created_at") or _timestamp_now()
     normalized["updated_at"] = normalized.get("updated_at") or normalized["created_at"]
     return normalized
@@ -174,6 +183,9 @@ def create_ai_tags_from_highlights(highlights, buffer_seconds=5):
             accepted=True,
             query=query,
             score=score,
+            search_origin=highlight.get("search_origin"),
+            entity_id=highlight.get("entity_id"),
+            entity_name=highlight.get("entity_name"),
         )
 
         if tag["id"] in seen_ids:

@@ -2,7 +2,10 @@ import os
 import uuid
 from datetime import datetime
 
-import ffmpeg
+try:
+    import ffmpeg
+except ImportError:  # pragma: no cover - exercised only in minimal test environments
+    ffmpeg = None
 
 
 def ensure_directory(path):
@@ -25,6 +28,8 @@ def get_video_duration(input_path):
     """
     Returns the duration of a video file in seconds.
     """
+    if ffmpeg is None:
+        raise RuntimeError("ffmpeg-python is required to read video duration.")
     metadata = ffmpeg.probe(input_path)
     return float(metadata["format"]["duration"])
 

@@ -1,4 +1,5 @@
 import requests
+import json
 
 from .config import BASE_URL, HEADERS
 
@@ -8,7 +9,8 @@ def search_highlights(
     search_options=None,
     transcription_options=None,
     threshold="low",
-    page_limit=12
+    page_limit=12,
+    video_ids=None,
 ):
     """
     Searches for highlights based on a query within the index.
@@ -39,6 +41,8 @@ def search_highlights(
         files.append(("transcription_options", (None, topt)))
     files.append(("threshold", (None, threshold)))
     files.append(("page_limit", (None, str(page_limit))))
+    if video_ids:
+        files.append(("filter", (None, json.dumps({"id": list(video_ids)}))))
 
     response = requests.post(url, headers=HEADERS, files=files)
 
@@ -54,7 +58,8 @@ def search_highlights_multiple(
     search_options=None,
     transcription_options=None,
     threshold="low",
-    page_limit=12
+    page_limit=12,
+    video_ids=None,
 ):
     """
     Searches for multiple queries and aggregates results.
@@ -72,9 +77,32 @@ def search_highlights_multiple(
             transcription_options=transcription_options,
             threshold=threshold,
             page_limit=page_limit,
+            video_ids=video_ids,
         )
         for h in highlights:
             h["query"] = query  # Tag with the query that found it
         all_highlights.extend(highlights)
 
     return all_highlights
+
+
+def search_entity_highlights_multiple(
+    index_id,
+    entity_id,
+    prompts,
+    search_options=None,
+    transcription_options=None,
+    threshold="low",
+    page_limit=12,
+    video_ids=None,
+):
+    queries = [f"<@{entity_id}> {prompt}".strip() for prompt in prompts if str(prompt).strip()]
+    return search_highlights_multiple(
+        index_id=index_id,
+        queries=queries,
+        search_options=search_options,
+        transcription_options=transcription_options,
+        threshold=threshold,
+        page_limit=page_limit,
+        video_ids=video_ids,
+    )

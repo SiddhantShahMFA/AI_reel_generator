@@ -1,6 +1,14 @@
 venv/
 .cursor/
+.vscode/
+.DS_Store
 *.mp4
 __pycache__/
 *.log
 .env
+data/raw/
+data/processed/
+data/clips/
+data/tags/
+data/player_entity_sessions/
+data/player_entity_faces/

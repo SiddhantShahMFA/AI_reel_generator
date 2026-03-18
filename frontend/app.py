@@ -15,6 +15,18 @@ from utils.highlight_workflow import (
 )
 from utils.logging import setup_logger
 from utils.media_processing import AUDIO_STATUS_DROPPED, AUDIO_STATUS_REPAIRED
+from utils.player_entity_session import (
+    load_player_entity_session,
+    selected_reference_images,
+)
+from utils.player_entity_workflow import (
+    create_or_replace_player_entity,
+    generate_player_highlights,
+    prepare_player_entity_session,
+    select_player_group,
+    update_reference_image_selection,
+)
+from utils.query_builder import DEFAULT_ENTITY_EVENT_PROMPTS
 from utils.tagging import (
     AI_SOURCE,
     MANUAL_JERSEY_SOURCE,
@@ -42,12 +54,14 @@ def initialize_state():
         "video_duration": 0.0,
         "tag_file": None,
         "payload": None,
+        "player_session": None,
         "manual_start": 0.0,
         "manual_end": 5.0,
         "generated_output": None,
         "pending_audio_action": None,
         "pending_audio_message": "",
         "latest_warnings": [],
+        "player_prompts_input": ", ".join(DEFAULT_ENTITY_EVENT_PROMPTS),
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -62,12 +76,20 @@ def reset_state_for_upload(uploaded_name):
     st.session_state.video_duration = 0.0
     st.session_state.tag_file = None
     st.session_state.payload = None
+    st.session_state.player_session = None
     st.session_state.manual_start = 0.0
     st.session_state.manual_end = 5.0
     st.session_state.generated_output = None
     st.session_state.pending_audio_action = None
     st.session_state.pending_audio_message = ""
     st.session_state.latest_warnings = []
+    st.session_state.player_prompts_input = ", ".join(DEFAULT_ENTITY_EVENT_PROMPTS)
+
+
+def refresh_player_session():
+    if st.session_state.video_path:
+        st.session_state.player_session = load_player_entity_session(st.session_state.video_path)
+    return st.session_state.player_session
 
 
 def save_uploaded_video(uploaded_file):
@@ -150,6 +172,80 @@ def run_ai_candidate_generation(params, allow_audio_drop=False):
         cleanup_temp_files([compressed_path])
 
 
+def run_player_prepare(video_path, allow_audio_drop=False):
+    logger = setup_logger()
+    compressed_path = None
+
+    try:
+        result = prepare_player_entity_session(
+            video_path=video_path,
+            index_name="highlight-reel-index",
+            logger=logger,
+            allow_audio_drop=allow_audio_drop,
+        )
+        compression_result = result["compression_result"]
+        st.session_state.player_session = result["session"]
+
+        if compression_result.requires_audio_confirmation:
+            queue_audio_confirmation(
+                "prepare_player_search",
+                {"video_path": video_path},
+                compression_result.ffmpeg_error_summary,
+            )
+            return
+
+        if compression_result.output_path:
+            compressed_path = compression_result.output_path
+
+        update_warning_state(compression_result.warnings, audio_status=compression_result.audio_status)
+        clear_audio_confirmation()
+        if result["session"].get("face_candidates"):
+            st.success("Player search preparation finished. Choose a face cluster to continue.")
+        else:
+            st.info("Preparation finished, but no usable face clusters were found. Use the fallback text search below.")
+    except RuntimeError as error:
+        st.error(str(error))
+    finally:
+        cleanup_temp_files([compressed_path])
+
+
+def run_player_highlight_generation(params):
+    logger = setup_logger()
+
+    try:
+        refresh_player_session()
+        selected_paths = params["selected_paths"]
+        if not selected_paths:
+            st.error("Select at least one reference image before generating player highlights.")
+            return
+
+        st.session_state.player_session = update_reference_image_selection(
+            st.session_state.video_path,
+            selected_paths,
+        )
+        st.session_state.player_session = create_or_replace_player_entity(
+            st.session_state.video_path,
+            params["player_name"],
+            logger,
+        )
+
+        result = generate_player_highlights(
+            video_path=st.session_state.video_path,
+            tag_file=st.session_state.tag_file,
+            prompts=params["prompts"],
+            buffer_seconds=params["buffer_seconds"],
+            search_options=params["search_options"],
+            transcription_options=params["transcription_options"],
+            threshold=params["threshold"],
+            page_limit=params["page_limit"],
+        )
+        st.session_state.player_session = result["session"]
+        st.session_state.payload = result["payload"]
+        st.success(f"Saved {len(result['ai_tags'])} player-specific AI tag(s) to the sidecar JSON file.")
+    except (RuntimeError, ValueError) as error:
+        st.error(str(error))
+
+
 def run_reel_export(params, allow_audio_drop=False):
     try:
         result = build_reel_from_tags(
@@ -192,6 +288,8 @@ def render_pending_audio_confirmation():
         params = pending_action["params"]
         if action_type == "generate_ai":
             run_ai_candidate_generation(params, allow_audio_drop=True)
+        elif action_type == "prepare_player_search":
+            run_player_prepare(params["video_path"], allow_audio_drop=True)
         elif action_type == "export_reel":
             run_reel_export(params, allow_audio_drop=True)
 
@@ -216,6 +314,28 @@ def render_tag_summary():
     col2.metric("Accepted Tags", accepted_count)
     col3.metric("Manual Tags", manual_count)
     st.caption(f"Tag file: `{st.session_state.tag_file}`")
+
+
+def render_player_session_status():
+    session = refresh_player_session()
+    if not session:
+        return
+
+    tags = session.get("search_matches", [])
+    entities = session.get("person_entities", [])
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Face Clusters", len(session.get("face_candidates", [])))
+    col2.metric("Player Entities", len(entities))
+    col3.metric("Search Matches", len(tags))
+    col4.metric("Selected Images", len(selected_reference_images(session)))
+
+    jobs = session.get("jobs", {})
+    st.caption(
+        " | ".join(
+            f"{name}: {job.get('status', 'pending')}"
+            for name, job in jobs.items()
+        )
+    )
 
 
 def render_manual_tagging():
@@ -270,6 +390,8 @@ def render_existing_tags():
             st.write(f"Accepted: `{tag['accepted']}`")
             if tag.get("query"):
                 st.write(f"Query: `{tag['query']}`")
+            if tag.get("entity_name"):
+                st.write(f"Entity: `{tag['entity_name']}`")
             if tag.get("score") is not None:
                 st.write(f"Score: `{tag['score']}`")
 
@@ -350,6 +472,132 @@ def render_export_controls():
         run_reel_export(export_params, allow_audio_drop=False)
 
 
+def render_player_clusters():
+    session = refresh_player_session()
+    if not session:
+        return
+
+    st.subheader("Player Clusters")
+    candidates = session.get("face_candidates", [])
+    if not candidates:
+        st.info("No face clusters are available yet. Prepare player search first or use the fallback text search.")
+        return
+
+    selected_group_id = session.get("selected_person_group_id")
+    for candidate in candidates:
+        with st.container(border=True):
+            st.write(
+                f"Cluster `{candidate['group_id']}` | faces: `{candidate.get('sample_count', 0)}` | "
+                f"quality: `{candidate.get('quality_score', 0)}`"
+            )
+            st.image(candidate.get("thumbnail_paths", []), width=110)
+            if selected_group_id == candidate["group_id"]:
+                st.caption("Selected cluster")
+            if st.button("Use This Cluster", key=f"use_cluster_{candidate['group_id']}", use_container_width=True):
+                st.session_state.player_session = select_player_group(st.session_state.video_path, candidate["group_id"])
+                st.success(f"Selected {candidate['group_id']}. Review the reference images below.")
+
+
+def _selected_reference_paths_from_ui(session):
+    current_group = session.get("selected_person_group_id")
+    reference_images = [
+        image for image in session.get("reference_images", [])
+        if image.get("group_id") == current_group
+    ]
+    selected_paths = []
+    for index, image in enumerate(reference_images):
+        key = f"ref_select_{current_group}_{index}"
+        if st.session_state.get(key, image.get("selected_by_user", False)):
+            selected_paths.append(image["path"])
+    return reference_images, selected_paths
+
+
+def render_reference_image_selection():
+    session = refresh_player_session()
+    if not session or not session.get("selected_person_group_id"):
+        return
+
+    st.subheader("Reference Image Selection")
+    reference_images = [
+        image for image in session.get("reference_images", [])
+        if image.get("group_id") == session.get("selected_person_group_id")
+    ]
+    if not reference_images:
+        return
+
+    columns = st.columns(5)
+    for index, image in enumerate(reference_images):
+        column = columns[index % len(columns)]
+        key = f"ref_select_{session['selected_person_group_id']}_{index}"
+        with column:
+            st.image(image["path"], use_container_width=True)
+            st.checkbox("Use", value=image.get("selected_by_user", False), key=key)
+
+    if st.button("Save Reference Image Selection", use_container_width=True):
+        _, selected_paths = _selected_reference_paths_from_ui(session)
+        st.session_state.player_session = update_reference_image_selection(
+            st.session_state.video_path,
+            selected_paths,
+        )
+        st.success("Reference image selection saved.")
+
+
+def render_player_highlight_controls():
+    session = refresh_player_session()
+    if not session or not session.get("selected_person_group_id"):
+        return
+
+    st.subheader("Generate Player Highlights")
+    current_entity = next(
+        (
+            entity for entity in reversed(session.get("person_entities", []))
+            if entity.get("session_id") == session.get("session_id")
+        ),
+        None,
+    )
+    default_player_name = current_entity.get("entity_name") if current_entity else ""
+    player_name = st.text_input("Player name", value=default_player_name, key="player_name_input")
+    prompts_input = st.text_input(
+        "Player event prompts",
+        value=st.session_state.player_prompts_input,
+        key="player_prompts_input",
+    )
+    buffer_seconds = st.slider("Player highlight buffer (seconds)", 0, 10, 5)
+
+    left_column, right_column = st.columns(2)
+    search_options = left_column.multiselect(
+        "Player search options",
+        options=["visual", "audio", "transcription"],
+        default=["visual", "audio", "transcription"],
+        key="player_search_options",
+    )
+    transcription_options = right_column.multiselect(
+        "Player transcription options",
+        options=["semantic", "lexical"],
+        default=["semantic", "lexical"],
+        key="player_transcription_options",
+    )
+
+    threshold = st.selectbox("Player confidence threshold", ("low", "medium", "high"), index=0, key="player_threshold")
+    page_limit = st.slider("Player results per query", 1, 20, 12, key="player_page_limit")
+
+    if st.button("Generate Player Highlight Candidates", use_container_width=True):
+        prompts = [prompt.strip() for prompt in prompts_input.split(",") if prompt.strip()]
+        _, selected_paths = _selected_reference_paths_from_ui(session)
+        run_player_highlight_generation(
+            {
+                "player_name": player_name.strip(),
+                "selected_paths": selected_paths,
+                "prompts": prompts,
+                "buffer_seconds": buffer_seconds,
+                "search_options": search_options,
+                "transcription_options": transcription_options,
+                "threshold": threshold,
+                "page_limit": page_limit,
+            }
+        )
+
+
 initialize_state()
 
 uploaded_file = st.file_uploader("Upload a sports video", type=["mp4", "mov"])
@@ -363,12 +611,21 @@ if uploaded_file is not None:
     st.session_state.video_duration = get_video_duration(video_path)
     st.session_state.tag_file = tag_file
     st.session_state.payload = load_existing_tags(tag_file, video_path=video_path)
+    st.session_state.player_session = load_player_entity_session(video_path)
     st.video(uploaded_file)
 
     render_pending_audio_confirmation()
     render_warning_state()
+    render_player_session_status()
 
-    with st.expander("AI Search Inputs", expanded=True):
+    with st.expander("Player Entity Search (Beta)", expanded=True):
+        if st.button("Prepare Player Search", use_container_width=True):
+            run_player_prepare(video_path, allow_audio_drop=False)
+        render_player_clusters()
+        render_reference_image_selection()
+        render_player_highlight_controls()
+
+    with st.expander("Text-Only AI Search", expanded=False):
         queries_input = st.text_input("Base highlight queries", ", ".join(DEFAULT_QUERIES))
         player_input = st.text_input("Player name", "")
         jersey_input = st.text_input("Jersey numbers for AI query expansion", "")

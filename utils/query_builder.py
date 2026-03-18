@@ -1,5 +1,12 @@
 from utils.tagging import normalize_jersey_numbers
 
+DEFAULT_ENTITY_EVENT_PROMPTS = [
+    "scores a goal",
+    "takes a shot on target",
+    "makes an assist",
+    "celebrates after a play",
+]
+
 
 def build_search_queries(queries, player=None, jersey_numbers=None):
     expanded_queries = []
@@ -30,3 +37,17 @@ def build_search_queries(queries, player=None, jersey_numbers=None):
         add_query(f"number {jersey_number} involved in attack")
 
     return expanded_queries
+
+
+def build_entity_search_queries(entity_id, prompts=None):
+    query_entity_id = str(entity_id or "").strip()
+    if not query_entity_id:
+        return []
+
+    cleaned_prompts = []
+    for prompt in prompts or DEFAULT_ENTITY_EVENT_PROMPTS:
+        cleaned = str(prompt).strip()
+        if cleaned and cleaned not in cleaned_prompts:
+            cleaned_prompts.append(cleaned)
+
+    return [f"<@{query_entity_id}> {prompt}" for prompt in cleaned_prompts]
