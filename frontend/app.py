@@ -5,7 +5,7 @@ import streamlit as st
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from utils.helpers import cleanup_temp_files, ensure_directory, get_video_duration
+from utils.helpers import ensure_directory, get_video_duration
 from utils.highlight_workflow import (
     DEFAULT_QUERIES,
     build_reel_from_tags,
@@ -62,6 +62,7 @@ def initialize_state():
         "pending_audio_message": "",
         "latest_warnings": [],
         "player_prompts_input": ", ".join(DEFAULT_ENTITY_EVENT_PROMPTS),
+        "player_prepare_attempted_for": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -84,12 +85,42 @@ def reset_state_for_upload(uploaded_name):
     st.session_state.pending_audio_message = ""
     st.session_state.latest_warnings = []
     st.session_state.player_prompts_input = ", ".join(DEFAULT_ENTITY_EVENT_PROMPTS)
+    st.session_state.player_prepare_attempted_for = None
 
 
 def refresh_player_session():
     if st.session_state.video_path:
         st.session_state.player_session = load_player_entity_session(st.session_state.video_path)
     return st.session_state.player_session
+
+
+def player_preparation_needs_run(session):
+    if not session:
+        return False
+
+    video_state = session.get("video", {})
+    has_indexed_video = bool(video_state.get("index_id") and video_state.get("video_id"))
+    has_face_candidates = bool(session.get("face_candidates"))
+    return not (has_indexed_video and has_face_candidates)
+
+
+def ensure_auto_player_prepare(video_path):
+    if not video_path:
+        return
+
+    session = refresh_player_session()
+    if not session:
+        return
+
+    if st.session_state.player_prepare_attempted_for == video_path:
+        return
+
+    st.session_state.player_prepare_attempted_for = video_path
+    if not player_preparation_needs_run(session):
+        return
+
+    with st.spinner("Processing upload: indexing video and extracting player face clusters..."):
+        run_player_prepare(video_path, allow_audio_drop=False)
 
 
 def save_uploaded_video(uploaded_file):
@@ -126,8 +157,6 @@ def update_warning_state(warnings, audio_status=None):
 
 def run_ai_candidate_generation(params, allow_audio_drop=False):
     logger = setup_logger()
-    compressed_path = None
-
     try:
         prepare_result = prepare_video_ids(
             input_path=params["video_path"],
@@ -135,18 +164,11 @@ def run_ai_candidate_generation(params, allow_audio_drop=False):
             logger=logger,
             allow_audio_drop=allow_audio_drop,
         )
-        compression_result = prepare_result["compressed_result"]
-
-        if compression_result.requires_audio_confirmation:
-            queue_audio_confirmation("generate_ai", params, compression_result.ffmpeg_error_summary)
-            return
 
         if prepare_result["index_id"] is None or prepare_result["video_id"] is None:
-            st.error(compression_result.ffmpeg_error_summary or "Compression failed.")
+            upload_result = prepare_result["compressed_result"]
+            st.error(upload_result.ffmpeg_error_summary or "Video upload preparation failed.")
             return
-
-        if compression_result.output_path:
-            compressed_path = compression_result.output_path
 
         result = search_and_update_tags(
             tag_file=st.session_state.tag_file,
@@ -163,18 +185,16 @@ def run_ai_candidate_generation(params, allow_audio_drop=False):
             jersey_numbers=params["jersey_numbers"],
         )
         st.session_state.payload = result["payload"]
-        update_warning_state(compression_result.warnings, audio_status=compression_result.audio_status)
+        upload_result = prepare_result["compressed_result"]
+        update_warning_state(upload_result.warnings, audio_status=upload_result.audio_status)
         clear_audio_confirmation()
         st.success(f"Saved {len(result['ai_tags'])} AI tag(s) to the sidecar JSON file.")
     except RuntimeError as error:
         st.error(str(error))
-    finally:
-        cleanup_temp_files([compressed_path])
 
 
 def run_player_prepare(video_path, allow_audio_drop=False):
     logger = setup_logger()
-    compressed_path = None
 
     try:
         result = prepare_player_entity_session(
@@ -183,21 +203,10 @@ def run_player_prepare(video_path, allow_audio_drop=False):
             logger=logger,
             allow_audio_drop=allow_audio_drop,
         )
-        compression_result = result["compression_result"]
+        upload_result = result["compression_result"]
         st.session_state.player_session = result["session"]
 
-        if compression_result.requires_audio_confirmation:
-            queue_audio_confirmation(
-                "prepare_player_search",
-                {"video_path": video_path},
-                compression_result.ffmpeg_error_summary,
-            )
-            return
-
-        if compression_result.output_path:
-            compressed_path = compression_result.output_path
-
-        update_warning_state(compression_result.warnings, audio_status=compression_result.audio_status)
+        update_warning_state(upload_result.warnings, audio_status=upload_result.audio_status)
         clear_audio_confirmation()
         if result["session"].get("face_candidates"):
             st.success("Player search preparation finished. Choose a face cluster to continue.")
@@ -205,8 +214,6 @@ def run_player_prepare(video_path, allow_audio_drop=False):
             st.info("Preparation finished, but no usable face clusters were found. Use the fallback text search below.")
     except RuntimeError as error:
         st.error(str(error))
-    finally:
-        cleanup_temp_files([compressed_path])
 
 
 def run_player_highlight_generation(params):
@@ -286,11 +293,7 @@ def render_pending_audio_confirmation():
     if continue_column.button("Continue Without Audio", use_container_width=True):
         action_type = pending_action["type"]
         params = pending_action["params"]
-        if action_type == "generate_ai":
-            run_ai_candidate_generation(params, allow_audio_drop=True)
-        elif action_type == "prepare_player_search":
-            run_player_prepare(params["video_path"], allow_audio_drop=True)
-        elif action_type == "export_reel":
+        if action_type == "export_reel":
             run_reel_export(params, allow_audio_drop=True)
 
     if cancel_column.button("Cancel", use_container_width=True):
@@ -336,6 +339,26 @@ def render_player_session_status():
             for name, job in jobs.items()
         )
     )
+
+    indexing_status = jobs.get("indexing", {}).get("status", "pending")
+    face_status = jobs.get("extracting_faces", {}).get("status", "pending")
+    if not player_preparation_needs_run(session):
+        st.success("Upload processing is ready. Choose the player's face cluster to continue.")
+        return
+
+    if "failed" in {indexing_status, face_status}:
+        st.warning("Player search preparation is incomplete. Retry below or use the fallback text search.")
+        for job_name in ("indexing", "extracting_faces"):
+            last_error = jobs.get(job_name, {}).get("last_error")
+            if last_error:
+                st.caption(f"{job_name}: {last_error}")
+        if st.button("Retry Player Search Preparation", use_container_width=True):
+            st.session_state.player_prepare_attempted_for = st.session_state.video_path
+            with st.spinner("Retrying player search preparation..."):
+                run_player_prepare(st.session_state.video_path, allow_audio_drop=False)
+        return
+
+    st.info("Player search preparation runs automatically after upload.")
 
 
 def render_manual_tagging():
@@ -480,7 +503,10 @@ def render_player_clusters():
     st.subheader("Player Clusters")
     candidates = session.get("face_candidates", [])
     if not candidates:
-        st.info("No face clusters are available yet. Prepare player search first or use the fallback text search.")
+        if player_preparation_needs_run(session):
+            st.info("Processing is still preparing player face clusters.")
+        else:
+            st.info("No usable face clusters were found. Use the fallback text search below.")
         return
 
     selected_group_id = session.get("selected_person_group_id")
@@ -495,7 +521,7 @@ def render_player_clusters():
                 st.caption("Selected cluster")
             if st.button("Use This Cluster", key=f"use_cluster_{candidate['group_id']}", use_container_width=True):
                 st.session_state.player_session = select_player_group(st.session_state.video_path, candidate["group_id"])
-                st.success(f"Selected {candidate['group_id']}. Review the reference images below.")
+                st.success(f"Selected {candidate['group_id']}. You can review the reference images or name the player now.")
 
 
 def _selected_reference_paths_from_ui(session):
@@ -517,7 +543,6 @@ def render_reference_image_selection():
     if not session or not session.get("selected_person_group_id"):
         return
 
-    st.subheader("Reference Image Selection")
     reference_images = [
         image for image in session.get("reference_images", [])
         if image.get("group_id") == session.get("selected_person_group_id")
@@ -525,29 +550,35 @@ def render_reference_image_selection():
     if not reference_images:
         return
 
-    columns = st.columns(5)
-    for index, image in enumerate(reference_images):
-        column = columns[index % len(columns)]
-        key = f"ref_select_{session['selected_person_group_id']}_{index}"
-        with column:
-            st.image(image["path"], use_container_width=True)
-            st.checkbox("Use", value=image.get("selected_by_user", False), key=key)
+    st.caption("The top reference images are auto-selected. Review them only if you want to fine-tune the player entity.")
+    with st.expander("Optional: Review Reference Images", expanded=False):
+        columns = st.columns(5)
+        for index, image in enumerate(reference_images):
+            column = columns[index % len(columns)]
+            key = f"ref_select_{session['selected_person_group_id']}_{index}"
+            with column:
+                st.image(image["path"], use_container_width=True)
+                st.checkbox("Use", value=image.get("selected_by_user", False), key=key)
 
-    if st.button("Save Reference Image Selection", use_container_width=True):
-        _, selected_paths = _selected_reference_paths_from_ui(session)
-        st.session_state.player_session = update_reference_image_selection(
-            st.session_state.video_path,
-            selected_paths,
-        )
-        st.success("Reference image selection saved.")
+        if st.button("Save Reference Image Selection", use_container_width=True):
+            _, selected_paths = _selected_reference_paths_from_ui(session)
+            st.session_state.player_session = update_reference_image_selection(
+                st.session_state.video_path,
+                selected_paths,
+            )
+            st.success("Reference image selection saved.")
 
 
 def render_player_highlight_controls():
     session = refresh_player_session()
-    if not session or not session.get("selected_person_group_id"):
+    if not session:
+        return
+    if not session.get("selected_person_group_id"):
+        if session.get("face_candidates"):
+            st.info("Choose a face cluster first, then optionally review images and name the player.")
         return
 
-    st.subheader("Generate Player Highlights")
+    st.subheader("Name Player And Generate Highlights")
     current_entity = next(
         (
             entity for entity in reversed(session.get("person_entities", []))
@@ -558,28 +589,30 @@ def render_player_highlight_controls():
     default_player_name = current_entity.get("entity_name") if current_entity else ""
     player_name = st.text_input("Player name", value=default_player_name, key="player_name_input")
     prompts_input = st.text_input(
-        "Player event prompts",
+        "Player search prompts",
         value=st.session_state.player_prompts_input,
         key="player_prompts_input",
     )
+    st.caption("Default prompts start with `goal, audience excited`, and you can edit them before running search.")
     buffer_seconds = st.slider("Player highlight buffer (seconds)", 0, 10, 5)
 
-    left_column, right_column = st.columns(2)
-    search_options = left_column.multiselect(
-        "Player search options",
-        options=["visual", "audio", "transcription"],
-        default=["visual", "audio", "transcription"],
-        key="player_search_options",
-    )
-    transcription_options = right_column.multiselect(
-        "Player transcription options",
-        options=["semantic", "lexical"],
-        default=["semantic", "lexical"],
-        key="player_transcription_options",
-    )
+    with st.expander("Advanced Search Settings", expanded=False):
+        left_column, right_column = st.columns(2)
+        search_options = left_column.multiselect(
+            "Player search options",
+            options=["visual", "audio", "transcription"],
+            default=["visual", "audio", "transcription"],
+            key="player_search_options",
+        )
+        transcription_options = right_column.multiselect(
+            "Player transcription options",
+            options=["semantic", "lexical"],
+            default=["semantic", "lexical"],
+            key="player_transcription_options",
+        )
 
-    threshold = st.selectbox("Player confidence threshold", ("low", "medium", "high"), index=0, key="player_threshold")
-    page_limit = st.slider("Player results per query", 1, 20, 12, key="player_page_limit")
+        threshold = st.selectbox("Player confidence threshold", ("low", "medium", "high"), index=0, key="player_threshold")
+        page_limit = st.slider("Player results per query", 1, 20, 12, key="player_page_limit")
 
     if st.button("Generate Player Highlight Candidates", use_container_width=True):
         prompts = [prompt.strip() for prompt in prompts_input.split(",") if prompt.strip()]
@@ -614,13 +647,13 @@ if uploaded_file is not None:
     st.session_state.player_session = load_player_entity_session(video_path)
     st.video(uploaded_file)
 
+    ensure_auto_player_prepare(video_path)
     render_pending_audio_confirmation()
     render_warning_state()
-    render_player_session_status()
 
     with st.expander("Player Entity Search (Beta)", expanded=True):
-        if st.button("Prepare Player Search", use_container_width=True):
-            run_player_prepare(video_path, allow_audio_drop=False)
+        st.write("Upload processing starts automatically. Choose a cluster once the player faces are ready.")
+        render_player_session_status()
         render_player_clusters()
         render_reference_image_selection()
         render_player_highlight_controls()

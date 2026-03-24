@@ -13,7 +13,7 @@ def _extract_identifier(payload):
 
 
 def _model_options():
-    return ["visual", "audio", "transcription"]
+    return ["visual", "audio"]
 
 
 def list_indexes(page_limit=50):
@@ -31,6 +31,8 @@ def list_indexes(page_limit=50):
 def create_index(index_name="highlight-reel-index"):
     """
     Create a Marengo 3.0 index or reuse an existing index with the same name.
+    Under the current Twelve Labs Marengo 3.0 contract, model_options only
+    accept visual and audio. Transcription is configured at search time.
     """
     url = f"{BASE_URL}/indexes"
     payload = {
@@ -64,7 +66,7 @@ def create_indexed_asset(index_id, asset_id):
     url = f"{BASE_URL}/indexes/{index_id}/indexed-assets"
     payload = {"asset_id": asset_id}
     response = requests.post(url, headers=HEADERS, json=payload)
-    if response.status_code != 201:
+    if response.status_code not in {200, 201, 202}:
         raise RuntimeError(f"Error indexing asset: {response.text}")
     return _extract_identifier(response.json())
 

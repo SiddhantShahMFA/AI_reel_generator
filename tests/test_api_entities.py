@@ -1,15 +1,27 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from api.entities import (
     APP_MANAGED_METADATA_KEY,
     APP_MANAGED_METADATA_VALUE,
     ensure_entity_collection,
+    list_entities,
     prune_app_managed_entities,
 )
 
 
 class EntityApiTests(unittest.TestCase):
+    @patch("api.entities.requests.get")
+    def test_list_entities_clamps_page_limit_to_documented_max(self, mock_get):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {"data": []}
+        mock_get.return_value = response
+
+        list_entities("collection_1", page_limit=100)
+
+        self.assertEqual(mock_get.call_args.kwargs["params"]["page_limit"], 50)
+
     @patch("api.entities.list_entity_collections")
     @patch("api.entities.create_entity_collection")
     def test_ensure_entity_collection_reuses_existing_collection(self, mock_create, mock_list):

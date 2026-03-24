@@ -11,6 +11,7 @@ APP_ENTITY_COLLECTION_NAME = "ai-highlight-player-entities"
 APP_MANAGED_METADATA_KEY = "managed_by"
 APP_MANAGED_METADATA_VALUE = "ai-highlight-reel"
 FREE_PLAN_ENTITY_LIMIT = 15
+MAX_PAGE_LIMIT = 50
 
 
 def _extract_identifier(payload):
@@ -27,12 +28,20 @@ def _parse_created_at(record):
         return datetime.min
 
 
+def _normalized_page_limit(page_limit):
+    try:
+        value = int(page_limit)
+    except (TypeError, ValueError):
+        value = MAX_PAGE_LIMIT
+    return max(1, min(value, MAX_PAGE_LIMIT))
+
+
 def list_entity_collections(page_limit=50):
     url = f"{BASE_URL}/entity-collections"
     response = requests.get(
         url,
         headers=HEADERS,
-        params={"page": 1, "page_limit": page_limit},
+        params={"page": 1, "page_limit": _normalized_page_limit(page_limit)},
     )
     if response.status_code != 200:
         raise RuntimeError(f"Error listing entity collections: {response.text}")
@@ -54,12 +63,12 @@ def ensure_entity_collection(name=APP_ENTITY_COLLECTION_NAME):
     return create_entity_collection(name)
 
 
-def list_entities(collection_id, page_limit=100):
+def list_entities(collection_id, page_limit=MAX_PAGE_LIMIT):
     url = f"{BASE_URL}/entity-collections/{collection_id}/entities"
     response = requests.get(
         url,
         headers=HEADERS,
-        params={"page": 1, "page_limit": page_limit},
+        params={"page": 1, "page_limit": _normalized_page_limit(page_limit)},
     )
     if response.status_code != 200:
         raise RuntimeError(f"Error listing entities: {response.text}")

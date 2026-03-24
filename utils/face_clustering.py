@@ -3,10 +3,13 @@ from collections import defaultdict
 
 from utils.helpers import ensure_directory
 
+# Suppress Albumentations' optional network version check during InsightFace import.
+os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
+
 SAMPLE_EVERY_N_SEC = 0.75
 BLUR_THRESHOLD = 15
 MIN_FACE_PX = 60
-MIN_DET_SCORE = 0.60
+MIN_DET_SCORE = 0.30
 DBSCAN_EPS = 0.40
 DBSCAN_MIN_SAMPLES = 2
 TOP_N_PER_CLUSTER = 10
@@ -91,6 +94,7 @@ def extract_faces(frames, model):
         for face in faces:
             x1, y1, x2, y2 = face.bbox.astype(int)
             x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
             w, h = x2 - x1, y2 - y1
 
             if w < MIN_FACE_PX or h < MIN_FACE_PX:
@@ -98,7 +102,11 @@ def extract_faces(frames, model):
             if face.det_score < MIN_DET_SCORE:
                 continue
 
-            crops.append(frame[y1:y2, x1:x2].copy())
+            crop = frame[y1:y2, x1:x2].copy()
+            if crop.size == 0:
+                continue
+
+            crops.append(crop)
             embeddings.append(face.embedding)
             scores.append(float(face.det_score))
 

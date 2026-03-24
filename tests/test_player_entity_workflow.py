@@ -11,6 +11,7 @@ from utils.player_entity_workflow import (
     prepare_player_entity_session,
     select_player_group,
 )
+from utils.query_builder import DEFAULT_ENTITY_EVENT_PROMPTS
 
 
 class PlayerEntityWorkflowTests(unittest.TestCase):
@@ -95,6 +96,45 @@ class PlayerEntityWorkflowTests(unittest.TestCase):
 
         self.assertTrue(result["compression_result"].requires_audio_confirmation)
         self.assertEqual(len(result["session"]["face_candidates"]), 1)
+
+    @patch("utils.player_entity_workflow.detect_face_candidates")
+    @patch("utils.player_entity_workflow._prepare_video_ids")
+    def test_prepare_player_entity_session_reuses_existing_index_and_face_candidates(
+        self,
+        mock_prepare_video_ids,
+        mock_detect_faces,
+    ):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = os.path.join(temp_dir, "match.mp4")
+            with open(video_path, "wb") as handle:
+                handle.write(b"video-data")
+
+            with patch("utils.player_entity_session.SESSION_DIR", temp_dir), patch(
+                "utils.player_entity_session.FACE_DIR", os.path.join(temp_dir, "faces")
+            ):
+                session = load_player_entity_session(video_path)
+                session["video"]["index_id"] = "index_1"
+                session["video"]["video_id"] = "video_1"
+                session["face_candidates"] = [
+                    {
+                        "group_id": "group_0",
+                        "thumbnail_paths": ["a.jpg"],
+                        "image_paths": ["a.jpg"],
+                        "images": [{"path": "a.jpg", "width": 128, "height": 128, "score": 0.9}],
+                        "sample_count": 3,
+                        "quality_score": 0.9,
+                        "selected": False,
+                    }
+                ]
+                save_player_entity_session(session)
+
+                logger = Mock()
+                result = prepare_player_entity_session(video_path, "highlight-reel-index", logger)
+
+        self.assertEqual(result["session"]["video"]["index_id"], "index_1")
+        self.assertEqual(len(result["session"]["face_candidates"]), 1)
+        mock_prepare_video_ids.assert_not_called()
+        mock_detect_faces.assert_not_called()
 
     @patch("utils.player_entity_workflow.wait_for_entity_ready")
     @patch("utils.player_entity_workflow.create_entity")
@@ -199,3 +239,41 @@ class PlayerEntityWorkflowTests(unittest.TestCase):
 
         self.assertEqual(result["ai_tags"][0]["entity_name"], "Mbappe")
         self.assertEqual(result["ai_tags"][0]["search_origin"], "entity")
+
+    @patch("utils.player_entity_workflow.search_entity_highlights_multiple")
+    def test_generate_player_highlights_uses_default_entity_prompts_when_none_are_provided(self, mock_search):
+        mock_search.return_value = []
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = os.path.join(temp_dir, "match.mp4")
+            tag_file = os.path.join(temp_dir, "tags.json")
+            with open(video_path, "wb") as handle:
+                handle.write(b"video-data")
+
+            with patch("utils.player_entity_session.SESSION_DIR", temp_dir), patch(
+                "utils.player_entity_session.FACE_DIR", os.path.join(temp_dir, "faces")
+            ):
+                session = load_player_entity_session(video_path)
+                session["video"]["index_id"] = "index_1"
+                session["video"]["video_id"] = "video_1"
+                session["person_entities"] = [
+                    {
+                        "entity_id": "entity_1",
+                        "entity_name": "Mbappe",
+                        "session_id": session["session_id"],
+                    }
+                ]
+                save_player_entity_session(session)
+
+                result = generate_player_highlights(
+                    video_path=video_path,
+                    tag_file=tag_file,
+                    prompts=None,
+                    buffer_seconds=2,
+                )
+
+        self.assertEqual(mock_search.call_args.kwargs["prompts"], DEFAULT_ENTITY_EVENT_PROMPTS)
+        self.assertEqual(
+            result["queries"],
+            ["<@entity_1> goal", "<@entity_1> audience excited"],
+        )

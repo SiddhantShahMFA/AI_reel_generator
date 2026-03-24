@@ -4,10 +4,24 @@ import unittest
 from unittest.mock import Mock, patch
 
 from api.assets import create_asset, wait_for_asset_ready
-from api.upload_video import create_indexed_asset, wait_for_indexed_asset
+from api.upload_video import create_index, create_indexed_asset, wait_for_indexed_asset
 
 
 class UploadVideoApiTests(unittest.TestCase):
+    @patch("api.upload_video.requests.post")
+    def test_create_index_uses_supported_marengo3_options(self, mock_post):
+        response = Mock()
+        response.status_code = 201
+        response.json.return_value = {"_id": "index_1"}
+        mock_post.return_value = response
+
+        index_id = create_index("highlight-reel-index")
+
+        self.assertEqual(index_id, "index_1")
+        payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(payload["models"][0]["model_name"], "marengo3.0")
+        self.assertEqual(payload["models"][0]["model_options"], ["visual", "audio"])
+
     @patch("api.assets.requests.post")
     def test_create_asset_uploads_local_file(self, mock_post):
         response = Mock()
@@ -24,6 +38,8 @@ class UploadVideoApiTests(unittest.TestCase):
 
         self.assertEqual(asset["_id"], "asset_1")
         files = mock_post.call_args.kwargs["files"]
+        self.assertEqual(files["method"], (None, "direct"))
+        self.assertEqual(files["filename"], (None, "clip.mp4"))
         self.assertEqual(files["file"][0], "clip.mp4")
 
     @patch("api.assets.retrieve_asset")
@@ -40,7 +56,7 @@ class UploadVideoApiTests(unittest.TestCase):
     @patch("api.upload_video.requests.post")
     def test_create_indexed_asset_returns_identifier(self, mock_post):
         response = Mock()
-        response.status_code = 201
+        response.status_code = 202
         response.json.return_value = {"_id": "indexed_1"}
         mock_post.return_value = response
 

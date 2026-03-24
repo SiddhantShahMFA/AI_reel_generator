@@ -19,7 +19,6 @@ from utils.tagging import (
     upsert_tags,
 )
 from video_processing.clip_generator import extract_clip
-from video_processing.compress import compress_video
 from video_processing.formatting import resize_to_vertical
 from video_processing.merge_clips import merge_clips
 
@@ -39,7 +38,7 @@ def ensure_data_directories():
 
 
 def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=None, allow_audio_drop=False):
-    compressed_result = MediaProcessResult(output_path=None, audio_status="ok")
+    upload_result = MediaProcessResult(output_path=None, audio_status="ok")
 
     if video_id and index_id:
         logger.info("Using existing uploaded video and index IDs.")
@@ -48,23 +47,13 @@ def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=No
             "video_id": video_id,
             "asset_id": None,
             "indexed_asset_id": video_id,
-            "compressed_result": compressed_result,
-        }
-
-    compressed_path = os.path.join("data/processed", f"compressed_{os.path.basename(input_path)}")
-    logger.info("Compressing video for upload...")
-    compressed_result = compress_video(input_path, compressed_path, allow_audio_drop=allow_audio_drop)
-    if compressed_result.requires_audio_confirmation or not compressed_result.succeeded:
-        return {
-            "index_id": None,
-            "video_id": None,
-            "compressed_result": compressed_result,
+            "compressed_result": upload_result,
         }
 
     logger.info("Creating Twelve Labs index...")
     index_id = create_index(index_name)
-    logger.info("Uploading video asset...")
-    asset = create_asset(compressed_result.output_path, metadata={"source": "ai-highlight-reel"})
+    logger.info("Uploading raw video asset...")
+    asset = create_asset(input_path, metadata={"source": "ai-highlight-reel"})
     asset_id = asset.get("_id") or asset.get("id")
 
     logger.info("Waiting for uploaded asset to become ready...")
@@ -82,7 +71,7 @@ def prepare_video_ids(input_path, index_name, logger, video_id=None, index_id=No
         "video_id": video_id,
         "asset_id": asset_id,
         "indexed_asset_id": indexed_asset_id,
-        "compressed_result": compressed_result,
+        "compressed_result": upload_result,
     }
 
 

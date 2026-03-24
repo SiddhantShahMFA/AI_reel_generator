@@ -1,10 +1,8 @@
 from utils.tagging import normalize_jersey_numbers
 
 DEFAULT_ENTITY_EVENT_PROMPTS = [
-    "scores a goal",
-    "takes a shot on target",
-    "makes an assist",
-    "celebrates after a play",
+    "goal",
+    "audience excited",
 ]
 
 

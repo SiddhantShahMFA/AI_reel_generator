@@ -20,7 +20,12 @@ def create_asset(file_path, mime_type="application/octet-stream", metadata=None)
     url = f"{BASE_URL}/assets"
     file_name = os.path.basename(file_path)
     with open(file_path, "rb") as handle:
-        files = {"file": (file_name, handle, mime_type)}
+        # Direct uploads on the current Twelve Labs v1.3 contract require method=direct.
+        files = {
+            "method": (None, "direct"),
+            "filename": (None, file_name),
+            "file": (file_name, handle, mime_type),
+        }
         if metadata:
             files["metadata"] = (None, json.dumps(metadata))
         response = requests.post(url, headers=HEADERS, files=files)

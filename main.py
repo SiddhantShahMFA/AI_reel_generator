@@ -2,7 +2,6 @@ import argparse
 import os
 import sys
 
-from utils.helpers import cleanup_temp_files
 from utils.highlight_workflow import (
     DEFAULT_QUERIES,
     build_reel_from_tags,
@@ -141,69 +140,54 @@ def main():
     ensure_data_directories()
     tag_file = resolve_tag_file(args)
     filter_jersey = normalize_jersey_numbers(args.filter_jersey)
-    compressed_path = None
 
     try:
-        compression_allow_audio_drop = False
-
         if args.manual_only:
             payload = load_existing_tags(tag_file, video_path=args.input)
             logger.info(f"Loaded existing tags from {tag_file}")
         else:
-            while True:
-                prepare_result = prepare_video_ids(
-                    input_path=args.input,
-                    index_name=args.index,
-                    logger=logger,
-                    video_id=args.video_id,
-                    index_id=args.index_id,
-                    allow_audio_drop=compression_allow_audio_drop,
-                )
-                compression_result = prepare_result["compressed_result"]
+            prepare_result = prepare_video_ids(
+                input_path=args.input,
+                index_name=args.index,
+                logger=logger,
+                video_id=args.video_id,
+                index_id=args.index_id,
+            )
+            upload_result = prepare_result["compressed_result"]
 
-                if compression_result.requires_audio_confirmation:
-                    approved = prompt_continue_without_audio(logger, compression_result.ffmpeg_error_summary)
-                    if not approved:
-                        sys.exit(1)
-                    compression_allow_audio_drop = True
-                    continue
+            if prepare_result["index_id"] is None or prepare_result["video_id"] is None:
+                raise RuntimeError(upload_result.ffmpeg_error_summary or "Video upload preparation failed.")
 
-                if compression_result.output_path:
-                    compressed_path = compression_result.output_path
-                    log_media_result(logger, compression_result)
+            log_media_result(logger, upload_result)
 
-                if prepare_result["index_id"] is None or prepare_result["video_id"] is None:
-                    raise RuntimeError(compression_result.ffmpeg_error_summary or "Compression failed.")
-
-                logger.info("Searching for AI highlight candidates...")
-                search_result = search_and_update_tags(
-                    tag_file=tag_file,
-                    video_path=args.input,
-                    index_id=prepare_result["index_id"],
-                    video_id=prepare_result["video_id"],
-                    queries=args.queries,
-                    buffer_seconds=args.buffer,
-                    search_options=args.search_options,
-                    transcription_options=args.transcription_options,
-                    threshold=args.threshold,
-                    page_limit=args.page_limit,
-                    player=args.player,
-                    jersey_numbers=args.jersey,
-                )
-                payload = search_result["payload"]
-                logger.info(
-                    "Saved %s total tags (%s accepted) to %s",
-                    len(payload.get("tags", [])),
-                    len(filter_tags(payload.get("tags", []), accepted_only=True)),
-                    tag_file,
-                )
-                break
+            logger.info("Searching for AI highlight candidates...")
+            search_result = search_and_update_tags(
+                tag_file=tag_file,
+                video_path=args.input,
+                index_id=prepare_result["index_id"],
+                video_id=prepare_result["video_id"],
+                queries=args.queries,
+                buffer_seconds=args.buffer,
+                search_options=args.search_options,
+                transcription_options=args.transcription_options,
+                threshold=args.threshold,
+                page_limit=args.page_limit,
+                player=args.player,
+                jersey_numbers=args.jersey,
+            )
+            payload = search_result["payload"]
+            logger.info(
+                "Saved %s total tags (%s accepted) to %s",
+                len(payload.get("tags", [])),
+                len(filter_tags(payload.get("tags", []), accepted_only=True)),
+                tag_file,
+            )
 
         if not payload.get("tags"):
             logger.warning("No tags were available to build a highlight reel.")
             sys.exit(0)
 
-        export_allow_audio_drop = compression_allow_audio_drop
+        export_allow_audio_drop = False
         while True:
             export_result = build_reel_from_tags(
                 input_path=args.input,
@@ -241,8 +225,6 @@ def main():
     except RuntimeError as error:
         logger.error(str(error))
         sys.exit(1)
-    finally:
-        cleanup_temp_files([compressed_path])
 
 
 if __name__ == "__main__":

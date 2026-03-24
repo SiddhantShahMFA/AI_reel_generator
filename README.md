@@ -9,6 +9,7 @@ This project takes a full match video, sends it to Twelve Labs for semantic sear
 Current v1 capabilities:
 - AI-generated highlight candidates from natural-language queries
 - Player-aware query expansion using player names and jersey numbers
+- Upload-triggered player entity preparation with face clustering and entity-specific highlight search
 - Manual touch-friendly highlight tagging by timestamp
 - Manual jersey-number tagging stored in a local sidecar JSON file
 - Reel export from all accepted tags, manual-only tags, selected tags, or selected jerseys
@@ -94,14 +95,16 @@ streamlit run frontend/app.py
 
 Workflow in the app:
 1. Upload a match video.
-2. Enter base highlight queries, optional player name, and optional jersey numbers.
-3. Generate AI highlight candidates.
-4. Review saved tags in the sidecar JSON file.
-5. Use `Mark Start` and `Mark End` to create manual highlights.
-6. Assign jersey numbers to AI or manual tags.
-7. Keep or reject tags.
-8. If audio repair fails, choose whether to continue without audio.
-9. Export a reel from all accepted tags, selected jerseys, or selected tags only.
+2. The app immediately starts indexing the upload and extracting face clusters for player search.
+3. Choose a face cluster, optionally refine the auto-selected reference images, and name the player.
+4. Generate entity-specific player highlights with editable default prompts such as `goal` and `audience excited`.
+5. Optionally use the fallback text-only AI search with base highlight queries, player name, and jersey numbers.
+6. Review saved tags in the sidecar JSON file.
+7. Use `Mark Start` and `Mark End` to create manual highlights.
+8. Assign jersey numbers to AI or manual tags.
+9. Keep or reject tags.
+10. If audio repair fails, choose whether to continue without audio.
+11. Export a reel from all accepted tags, selected jerseys, or selected tags only.
 
 ## Tag Storage
 
