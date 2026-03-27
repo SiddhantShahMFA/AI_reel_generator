@@ -2,6 +2,8 @@
 
 AI-assisted football highlight generation with player-specific search, manual tagging, and jersey-based export filters.
 
+Detailed architecture and implementation documentation lives in [`docs/project_documentation.md`](docs/project_documentation.md).
+
 ## What It Does
 
 This project takes a full match video, sends it to Twelve Labs for semantic search, creates timestamped highlight candidates, lets you review or manually tag moments, and exports a vertical reel.
